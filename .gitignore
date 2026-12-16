@@ -1,0 +1,8 @@
+engine/company.db
+engine/company.db-wal
+engine/company.db-shm
+engine/.office-alive
+engine/.limits.json
+engine/.limits.json.tmp
+engine/.account.json
+.demo/

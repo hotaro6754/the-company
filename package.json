@@ -1,0 +1,16 @@
+{
+  "name": "the-company",
+  "version": "0.1.0",
+  "description": "A pixel office of Claude Code specialists who are graded by your verdicts and remember them.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node world/server.mjs",
+    "demo": "node engine/demo.mjs && node world/server.mjs --db .demo/company.db --port 4680",
+    "init": "node engine/ledger.mjs init && node engine/build-agents.mjs",
+    "check": "node --check engine/ledger.mjs && node --check engine/hook.mjs && node --check world/server.mjs && node --check world/public/office.js"
+  },
+  "keywords": ["claude-code", "ai-agents", "multi-agent", "pixel-art", "agent-visualization", "claude-code-hooks", "ai-company"]
+}

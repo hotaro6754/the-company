@@ -1,0 +1,18 @@
+{
+  "_about": "Founder Taste Ledger. Every entry is a verdict in the founder's own words, scoped to a project or the whole company. Employees read only the entries that match their order. Only the founder makes an entry law; Noor proposes them.",
+  "entries": [
+    {
+      "id": "taste-example-app-001",
+      "project": "example-app",
+      "domain": "design",
+      "verdict": "reject",
+      "said": "Too many exclamation marks and it still sounds like every other SaaS.",
+      "exact": true,
+      "avoid": ["exclamation marks in product copy", "generic SaaS phrases"],
+      "prefer": ["plain words", "real numbers"],
+      "scope": "project",
+      "date": "2026-01-01",
+      "source": "order #2"
+    }
+  ]
+}
