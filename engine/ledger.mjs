@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS handoffs (
   id INTEGER PRIMARY KEY, order_id INTEGER, employee TEXT, at TEXT DEFAULT (datetime('now')), claims TEXT,
   audited INTEGER DEFAULT 0, false_claims INTEGER);
+CREATE TABLE IF NOT EXISTS waits (
+  id INTEGER PRIMARY KEY, session_id TEXT, employee TEXT, order_id INTEGER, kind TEXT, what TEXT,
+  started_at TEXT, ended_at TEXT);
+CREATE INDEX IF NOT EXISTS waits_started ON waits(started_at);
 CREATE TRIGGER IF NOT EXISTS tx_no_update BEFORE UPDATE ON tx BEGIN SELECT RAISE(ABORT, 'tx is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS tx_no_delete BEFORE DELETE ON tx BEGIN SELECT RAISE(ABORT, 'tx is append-only'); END;
 `);
@@ -77,11 +81,16 @@ for (const sql of [
   'ALTER TABLE sessions ADD COLUMN tx_offset INTEGER DEFAULT 0', 'ALTER TABLE sessions ADD COLUMN last_tool TEXT', 'ALTER TABLE sessions ADD COLUMN last_ms INTEGER', 'ALTER TABLE sessions ADD COLUMN agent_type TEXT', 'ALTER TABLE sessions ADD COLUMN org TEXT',
   'ALTER TABLE orders ADD COLUMN size TEXT', 'ALTER TABLE orders ADD COLUMN done_def TEXT',
   'ALTER TABLE orders ADD COLUMN checks TEXT', 'ALTER TABLE orders ADD COLUMN budget INTEGER',
+  'ALTER TABLE sessions ADD COLUMN seen INTEGER',
 ]) { try { db.exec(sql); } catch { /* column exists */ } }
 
 const one = (sql, ...a) => db.prepare(sql).get(...a);
 const all = (sql, ...a) => db.prepare(sql).all(...a);
 const run = (sql, ...a) => db.prepare(sql).run(...a);
+// Waits on the founder before the waits table existed: office approvals with a real answer time.
+if (!one("SELECT id FROM waits LIMIT 1")) run(`INSERT INTO waits (session_id, employee, order_id, kind, what, started_at, ended_at)
+  SELECT a.session_id, a.employee, s.order_id, 'permission', a.tool, a.at, a.decided_at FROM approvals a LEFT JOIN sessions s ON s.id = a.session_id
+  WHERE a.decided_at IS NOT NULL AND a.status IN ('allow','deny','answered_elsewhere') ORDER BY a.id`);
 
 function event(type, employee = null, order = null, data = {}, at = null) {
   if (at) run('INSERT INTO events (at, type, employee, order_id, data) VALUES (?,?,?,?,?)', at, type, employee, order, JSON.stringify(data));
@@ -677,6 +686,36 @@ function ownerOrg(path) {
   } finally { closeSync(fd); }
   return null;
 }
+// Exact presence: Claude Code keeps ~/.claude/sessions/<pid>.json for every open session (sessionId, status busy|idle).
+// A file whose process is gone is stale. Read-only; never touches the transcripts or credentials.
+// A test company (COMPANY_DB) has made-up session ids, so presence is off there unless COMPANY_PRESENCE=1.
+const PRESENCE = process.env.COMPANY_PRESENCE ? process.env.COMPANY_PRESENCE === '1' : !process.env.COMPANY_DB;
+const SESS_DIR = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'sessions');
+let presenceCache = { at: 0, map: null };
+export function presence(nowMs = Date.now()) {
+  if (!PRESENCE) return null;
+  if (nowMs - presenceCache.at < 2000) return presenceCache.map;
+  let map = null;
+  try {
+    map = new Map();
+    for (const f of readdirSync(SESS_DIR)) if (f.endsWith('.json')) try {
+      const j = JSON.parse(readFileSync(join(SESS_DIR, f), 'utf8'));
+      if (!j.sessionId) continue;
+      let alive = true; try { process.kill(Number(j.pid), 0); } catch (e) { alive = e.code === 'EPERM'; }
+      if (alive) map.set(j.sessionId, { status: j.status || 'idle', at: j.statusUpdatedAt || j.updatedAt || null, pid: j.pid });
+    } catch { /* half-written file: skip this round */ }
+  } catch { map = null; /* no sessions folder: older Claude Code, fall back to silence rules */ }
+  presenceCache = { at: nowMs, map };
+  return map;
+}
+// The session a presence file speaks for: the main session, or a subagent's parent.
+const rootId = s => s.parent || String(s.id).split(':')[0];
+const SHELL_TOOL = /^(Bash|PowerShell)\b/;
+function openWait(sess, kind, what, at) {
+  if (one('SELECT id FROM waits WHERE session_id=? AND ended_at IS NULL', sess.id)) return;
+  run('INSERT INTO waits (session_id, employee, order_id, kind, what, started_at) VALUES (?,?,?,?,?,?)', sess.id, sess.employee, sess.order_id, kind, what, at);
+}
+const closeWaits = (sessionId, at) => run('UPDATE waits SET ended_at=? WHERE session_id=? AND ended_at IS NULL', at, sessionId);
 export function sessionHook(h, at = new Date().toISOString().replace('T', ' ').slice(0, 23)) {
   const ev = h.hook_event_name; if (!ev || !h.session_id) return {};
   const sub = h.agent_id ? `${h.session_id}:${h.agent_id}` : null;
@@ -700,6 +739,9 @@ export function sessionHook(h, at = new Date().toISOString().replace('T', ' ').s
   if (foreign && !one("SELECT id FROM events WHERE type='sess_foreign' AND data LIKE ?", `%"session":"${id}"%`)) event('sess_foreign', sess.employee, null, { session: id }, at);
   const set = (fields) => { const k = Object.keys(fields); run(`UPDATE sessions SET ${k.map(x => x + '=?').join(', ')}, last_at=? WHERE id=?`, ...k.map(x => fields[x]), at, id); };
   const out = {};
+  // the founder answered (in the office or the terminal): the session moved again, so its wait is over
+  if (!['PermissionRequest', 'Notification'].includes(ev)) closeWaits(id, at);
+  if (ev === 'SessionEnd') run("UPDATE waits SET ended_at=? WHERE session_id IN (SELECT id FROM sessions WHERE parent=?) AND ended_at IS NULL", at, id);
   switch (ev) {
     case 'UserPromptSubmit': {
       if (foreign) { out.block = "The Company runs only on the Claude account it is pinned to (engine/.account.json). This session is signed in to a different account. Run `claude auth login` with the founder's account, then try again."; break; }
@@ -721,16 +763,20 @@ export function sessionHook(h, at = new Date().toISOString().replace('T', ' ').s
       readUsage(one('SELECT * FROM sessions WHERE id=?', id));
       deliver(sess, out, at);
       if (ev === 'PostToolUseFailure') event('sess_tool_failed', sess.employee, sess.order_id, { session: id, tool: h.tool_name }, at);
+      // a long foreground command is a shell wait too: it ends with confetti or a rain cloud
+      if (SHELL_TOOL.test(sess.tool || '') && ms >= 30000 && !one('SELECT id FROM waits WHERE session_id=? AND started_at >= ?', id, sess.tool_at)) event(ev === 'PostToolUse' ? 'shell_completed' : 'shell_failed', sess.employee, sess.order_id, { session: id, command: String(sess.tool).replace(SHELL_TOOL, '').replace(/^:\s*/, ''), ms, foreground: true }, at);
       break;
     }
     case 'PermissionRequest': {
       const r = run('INSERT INTO approvals (session_id, employee, tool, input) VALUES (?,?,?,?)', id, sess.employee, h.tool_name, JSON.stringify(h.tool_input || {}).slice(0, 2000));
       set({ status: 'needs_you' });
+      openWait(sess, h.tool_name === 'AskUserQuestion' ? 'question' : 'permission', toolLabel(h.tool_name, h.tool_input), at);
       event('sess_needs_you', sess.employee, sess.order_id, { session: id, approval: Number(r.lastInsertRowid), tool: toolLabel(h.tool_name, h.tool_input) }, at);
       out.approval = Number(r.lastInsertRowid);
       break;
     }
     case 'Notification':
+      if (['permission_prompt', 'elicitation_dialog'].includes(h.notification_type)) openWait(sess, h.notification_type === 'permission_prompt' ? 'permission' : 'question', String(h.message || '').slice(0, 80), at);
       if (h.notification_type === 'permission_prompt' && sess.status !== 'needs_you') { set({ status: 'needs_you' }); event('sess_needs_you', sess.employee, sess.order_id, { session: id, message: h.message }, at); }
       else if (h.notification_type === 'idle_prompt') set({ status: 'idle' });
       break;
@@ -768,19 +814,42 @@ export function sessionHook(h, at = new Date().toISOString().replace('T', ' ').s
 // Sessions that went silent. A tool in flight may legitimately run long; a turn with nothing in flight should not.
 export function watchdog(now = Date.now()) {
   const age = t => (now - Date.parse(String(t).replace(' ', 'T') + 'Z')) / 60000;
+  const stamp = new Date(now).toISOString().replace('T', ' ').slice(0, 23);
   const lost = [];
+  const pres = presence(now);
+  if (pres) {
+    for (const s of all("SELECT * FROM sessions WHERE status!='ended' AND parent IS NULL")) {
+      const p = pres.get(s.id);
+      if (p) {
+        if (!s.seen) run('UPDATE sessions SET seen=1 WHERE id=?', s.id);
+        // Claude Code says it is still open: a silence guess was wrong, so take it back
+        if (s.status === 'disconnected') { run('UPDATE sessions SET status=? WHERE id=?', p.status === 'busy' ? 'running' : 'idle', s.id); event('sess_back', s.employee, s.order_id, { session: s.id }); }
+        else if (s.status === 'running' && !s.tool && p.status === 'idle' && age(s.last_at) > 1) run("UPDATE sessions SET status='idle' WHERE id=?", s.id);
+      } else if (s.seen && age(s.last_at) > 0.5) {
+        // seen open before, file now gone or its process dead: the session was closed
+        run("UPDATE sessions SET status='ended', ended_at=?, tool=NULL WHERE (id=? OR parent=?) AND status!='ended'", stamp, s.id, s.id);
+        run("UPDATE shells SET status='unknown', ended_at=? WHERE session_id LIKE ? AND status='running'", stamp, `${s.id}%`);
+        run("UPDATE waits SET ended_at=? WHERE (session_id=? OR session_id LIKE ?) AND ended_at IS NULL", stamp, s.id, `${s.id}:%`);
+        event('sess_ended', s.employee, s.order_id, { session: s.id, tokens: fresh(s.id), reason: 'closed' });
+      }
+    }
+  }
+  // open per Claude Code: never call it silent. Subagents count as open while their parent is busy.
+  const open = s => { const p = pres?.get(rootId(s)); return !!p && (!s.parent || p.status === 'busy'); };
   for (const s of all("SELECT * FROM sessions WHERE status IN ('running','needs_you')")) {
+    if (open(s)) continue;
     if ((s.tool ? age(s.last_at) > 45 : age(s.last_at) > 6)) { run("UPDATE sessions SET status='disconnected' WHERE id=?", s.id); event('sess_disconnected', s.employee, s.order_id, { session: s.id, silent_min: Math.round(age(s.last_at)) }); lost.push(s.id); }
   }
   // waiting on a shell can be long (builds, renders), but not silent for 3 hours
-  for (const s of all("SELECT * FROM sessions WHERE status='shell'")) if (age(s.last_at) > 180) {
+  for (const s of all("SELECT * FROM sessions WHERE status='shell'")) if (age(s.last_at) > 180 && !open(s)) {
     run("UPDATE sessions SET status='disconnected' WHERE id=?", s.id); event('sess_disconnected', s.employee, s.order_id, { session: s.id, silent_min: Math.round(age(s.last_at)) }); lost.push(s.id); }
   // a disconnected session that stays silent 30 more minutes is gone: close it so it stops holding the desk and the order
   for (const s of all("SELECT * FROM sessions WHERE status='disconnected'")) if (age(s.last_at) > 36 + (s.tool ? 45 : 0)) {
     run("UPDATE sessions SET status='ended', ended_at=?, tool=NULL WHERE id=?", new Date(now).toISOString().replace('T', ' ').slice(0, 23), s.id);
     run("UPDATE shells SET status='unknown', ended_at=datetime('now') WHERE session_id=? AND status='running'", s.id);
     event('sess_ended', s.employee, s.order_id, { session: s.id, tokens: fresh(s.id), reason: 'lost' }); }
-  for (const s of all("SELECT * FROM sessions WHERE status='idle'")) if (age(s.last_at) > 240) run("UPDATE sessions SET status='ended', ended_at=last_at WHERE id=?", s.id);
+  for (const s of all("SELECT * FROM sessions WHERE status='idle'")) if (age(s.last_at) > 240 && !pres?.get(rootId(s))) run("UPDATE sessions SET status='ended', ended_at=last_at WHERE id=?", s.id);
+  run("UPDATE waits SET ended_at=(SELECT COALESCE(ended_at, last_at) FROM sessions WHERE id=waits.session_id) WHERE ended_at IS NULL AND session_id IN (SELECT id FROM sessions WHERE status='ended')");
   run("UPDATE approvals SET status='expired' WHERE status='pending' AND at < datetime('now','-10 minutes')");
   return lost;
 }
@@ -890,6 +959,7 @@ function usageWarnings(u) {
 export function live() {
   const sessions = all("SELECT id, employee, order_id, parent, agent_type, status, tool, tool_at, last_tool, last_ms, tools, started_at, last_at, ended_at, tokens_in+tokens_out+cache_write AS tokens, cache_read, org FROM sessions WHERE status!='ended' OR ended_at >= datetime('now','-20 minutes') ORDER BY last_at DESC LIMIT 40");
   const pin = pinnedOrg(); for (const x of sessions) { x.foreign = !!(pin && x.org && x.org !== pin); delete x.org; }
+  const pres = presence(); for (const x of sessions) x.open = pres ? (pres.get(rootId(x))?.status || null) : undefined;
   for (const x of sessions) if (['running', 'shell', 'needs_you'].includes(x.status)) {
     try { x.glance = glance(one('SELECT transcript FROM sessions WHERE id=?', x.id)?.transcript); } catch { x.glance = []; }
   }
@@ -1031,4 +1101,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error(`error: ${err.message}`);
     process.exit(1);
   }
+}
+
+// ---------- My day and replay: read-only views over what the ledger already recorded ----------
+const sqlTime = v => { const d = new Date(v); if (isNaN(d)) throw new Error('bad time'); return d.toISOString().replace('T', ' ').slice(0, 19); };
+// Everything needed to draw one day (from/to are instants; the browser picks its own local midnight).
+export function day(from, to) {
+  const a = sqlTime(from), b = sqlTime(to);
+  if (b <= a || Date.parse(to) - Date.parse(from) > 3 * 86400e3) throw new Error('range must be under 3 days');
+  return {
+    from: a, to: b,
+    sessions: all(`SELECT id, employee, order_id, parent, agent_type, status, started_at, COALESCE(ended_at, CASE WHEN status='ended' THEN last_at END) AS ended_at, last_at,
+      tokens_in+tokens_out+cache_write AS tokens FROM sessions WHERE started_at < ? AND COALESCE(ended_at, last_at) >= ? ORDER BY started_at`, b, a),
+    waits: all(`SELECT w.*, o.title FROM waits w LEFT JOIN orders o ON o.id = w.order_id WHERE w.started_at < ? AND COALESCE(w.ended_at, datetime('now')) >= ? ORDER BY w.started_at`, b, a),
+    shells: all('SELECT id, session_id, employee, order_id, command, status, started_at, ended_at FROM shells WHERE started_at < ? AND COALESCE(ended_at, started_at) >= ? ORDER BY started_at', b, a),
+    events: all('SELECT id, at, type, employee, order_id, data FROM events WHERE at >= ? AND at < ? ORDER BY id LIMIT 20000', a, b).map(e => ({ ...e, data: JSON.parse(e.data || '{}') })),
+    verdicts: all(`SELECT o.id, o.title, o.maker, MAX(e.at) AS since FROM orders o JOIN events e ON e.order_id = o.id AND e.type IN ('handoff','review_ready','prediction')
+      WHERE o.status = 'founder' AND o.imported=0 GROUP BY o.id ORDER BY since`),
+    days: all("SELECT substr(at,1,10) AS d, COUNT(*) AS n FROM events WHERE at >= datetime('now','-30 days') GROUP BY d ORDER BY d"),
+    now: sqlTime(Date.now()),
+  };
 }

@@ -11,7 +11,7 @@ for (let i = 2; i < process.argv.length; i++) {
   if (process.argv[i] === '--db') process.env.COMPANY_DB = process.argv[++i];
   if (process.argv[i] === '--port') process.env.PORT = process.argv[++i];
 }
-const { commands, live, watchdog, decideApproval, react, sendDM, thread, screen } = await import('../engine/ledger.mjs');
+const { commands, live, watchdog, decideApproval, react, sendDM, thread, screen, day } = await import('../engine/ledger.mjs');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -158,6 +158,7 @@ createServer(async (req, res) => {
   try {
     if (url.pathname === '/api/state') return json(res, 200, state());
     if (url.pathname === '/api/live') return json(res, 200, live());
+    if (url.pathname === '/api/day') return json(res, 200, day(String(url.searchParams.get('from') || ''), String(url.searchParams.get('to') || '')));
     if (url.pathname === '/api/thread') return json(res, 200, thread(String(url.searchParams.get('e') || '')));
     if (url.pathname === '/api/screen') { const e = url.searchParams.get('e') || ''; if (!/^[a-z]{2,20}$/.test(e)) return json(res, 400, { error: 'bad employee' }); return json(res, 200, screen(e, url.searchParams.get('s') || null)); }
     if (url.pathname === '/api/dm' && req.method === 'POST') {

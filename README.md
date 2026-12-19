@@ -149,6 +149,17 @@ charter, run `node engine/build-agents.mjs`, and the agent changes. Add a folder
   </tr>
 </table>
 
+**Watching costs nothing, and it shows where your time went:**
+
+- **Exact presence.** The office reads the small status file Claude Code keeps for every open session, so a desk is
+  never marked "disconnected" while its session is still open, and it empties the moment the session closes.
+- **Shell waits you can see.** A long build gets popcorn, crossed arms after 3 minutes, cobwebs after 10, and a nap
+  after 25. It ends in confetti, or a rain cloud if the command failed.
+- **My day** (`M`). How long the team worked, how long they sat **waiting on you** (a permission, a question, a
+  verdict), the longest wait and who it was, hour by hour.
+- **Replay** (`L`). Scrub back through any of the last seven days and watch the office play it again at 60×, 180× or
+  600×, rebuilt from the ledger.
+
 **Also in the office:** live screens (click a desk to watch that employee's Claude Code session: prompts, tool calls,
 diffs, results), a hand raised when someone needs your permission (answer once, from the office), direct messages
 that reach a running session at its next step, a bank, a hall of fame, an archive of rules, a library of knowledge
@@ -197,11 +208,9 @@ About 3,400 lines of JavaScript in total. Read them in an afternoon.
 
 ## Roadmap
 
-- Time travel: scrub the day back and replay it, exactly, from the event log
 - A graph of who called whom, with each agent's tool calls
 - Answer Claude's multiple-choice questions from the office
-- Shell waits that show (popcorn at 3 minutes, cobwebs at 10), confetti when a PR merges
-- "My day": how long the team waited on you
+- Confetti when a PR merges, a red beacon when CI fails
 - `npx` install and a `doctor` command
 
 ## Prior art and thanks

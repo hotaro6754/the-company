@@ -259,6 +259,49 @@
   .lwho { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; }
   .lwho > div { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #17151f; font-size: 13px; } .lwho .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
   .lwho b { color: #e9e4f2; font-weight: 600; } .lwho em { margin-left: auto; font: 12px var(--num); font-style: normal; color: #b9b2c8; } .lwho small { width: 34px; text-align: right; font: 11px var(--num); color: #6f6880; }
+  /* ---------- My day + replay ---------- */
+  #dock { right: 64px; bottom: 16px; display: flex; gap: 6px; }
+  #dock button { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 13px; background: rgba(15,14,19,.9); border: 1px solid var(--line); color: var(--bone); font: 600 12.5px var(--sans); cursor: pointer; }
+  #dock button:hover { border-color: #3a3546; } #dock .di { color: var(--bone-dim); font-size: 14px; }
+  body.replaying #b-replay { border-color: #c9a46a; color: #f3dcb4; }
+  .dpick { margin: 0 0 14px; flex-wrap: wrap; } .dpick button { padding: 6px 11px; }
+  .dstats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .dstat { padding: 14px 14px 12px; border: 1px solid #221f2c; background: linear-gradient(180deg, #13111a, #0d0c12); min-width: 0; }
+  .dstat span { font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: #8c859c; }
+  .dstat b { display: block; margin: 6px 0 3px; font: 750 26px/1.05 var(--display); color: #fff; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+  .dstat small { display: block; color: #8c859c; font-size: 12px; line-height: 1.4; }
+  .dstat.warn { border-color: #4a2c1c; background: radial-gradient(120% 140% at 0% 0%, rgba(224,106,44,.16), transparent 60%), linear-gradient(180deg, #15111a, #0d0c12); } .dstat.warn b { color: #ffb48a; }
+  .dlong { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 12px 14px; border: 1px solid #3a2618; background: rgba(224,106,44,.07); }
+  .dlong span { font: 700 10px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: #e0a07a; } .dlong b { display: block; color: #fff; font: 700 15px var(--display); margin: 2px 0; } .dlong small { color: #b9a89c; font-size: 12.5px; }
+  .dchart .hb:hover rect[fill="transparent"] { fill: rgba(255,255,255,.04); }
+  .dsw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .dtable { margin-top: 8px; color: #8c859c; font-size: 12px; } .dtable summary { cursor: pointer; } .dtable table { margin-top: 6px; border-collapse: collapse; width: 100%; }
+  .dtable th, .dtable td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid #1a1822; font: 12px var(--num); } .dtable th { color: #6f6880; font-weight: 600; }
+  .drow { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #17151f; } .drow > div { flex: 1; min-width: 0; }
+  .drow b { display: block; color: #e9e4f2; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .drow small { display: block; color: #6f6880; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drow em { font: 12px var(--num); font-style: normal; color: #b9b2c8; white-space: nowrap; } .dw { color: #ffb48a; }
+  .dbar { width: 120px; height: 6px; background: #1a1822; flex: none; } .dbar b { display: block; height: 100%; border-radius: 0 3px 3px 0; }
+  #replay { left: max(16px, calc(50% - 520px)); right: max(64px, calc(50% - 520px)); bottom: 66px; display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+    background: rgba(20,17,14,.94); border: 1px solid #4a3c28; box-shadow: 0 18px 40px rgba(0,0,0,.45); }
+  .rp-badge { padding: 6px 9px; border: 1px solid #6b5636; color: #e8cfa2; font: 700 10.5px var(--sans); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; } .rp-badge b { color: #fff; font: 700 13px var(--num); letter-spacing: 0; margin-left: 4px; }
+  .rp-play { width: 36px; height: 34px; background: #2a2218; border: 1px solid #6b5636; color: #f3dcb4; font-size: 13px; cursor: pointer; flex: none; }
+  .rp-speed button.on { background: #3a2e1e; color: #fff; }
+  .rp-track { position: relative; flex: 1; min-width: 120px; height: 56px; } .rp-track canvas { position: absolute; inset: 0; width: 100%; height: 56px; }
+  .rp-track input { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 56px; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
+  .rp-track input::-webkit-slider-runnable-track { height: 56px; background: transparent; } .rp-track input::-moz-range-track { height: 56px; background: transparent; }
+  .rp-track input::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: 56px; background: #f3dcb4; box-shadow: 0 0 10px rgba(243,220,180,.7); }
+  .rp-track input::-moz-range-thumb { width: 3px; height: 56px; border: 0; border-radius: 0; background: #f3dcb4; }
+  .rp-tip { position: absolute; bottom: 62px; transform: translateX(-50%); padding: 4px 8px; background: #0d0c12; border: 1px solid #3a3546; color: #e9e4f2; font: 11.5px var(--num); white-space: nowrap; pointer-events: none; }
+  #rp-day { flex: none; width: auto; height: 34px; background: #2a2218; border: 1px solid #6b5636; color: #f3dcb4; font: 600 12px var(--sans); padding: 0 6px; }
+  .rp-live { white-space: nowrap; }
+  body.replaying #view { filter: sepia(.42) saturate(.78) brightness(.96); } body.replaying #hint, body.replaying #needs { display: none !important; }
+  @media (max-width: 1100px) { .dstats { grid-template-columns: repeat(2, 1fr); } #replay { flex-wrap: wrap; gap: 8px; } .rp-track { order: 9; flex-basis: 100%; } .rp-live { margin-left: auto; } }
+  @media (max-width: 760px) {
+    #dock { right: 58px; bottom: 10px; } #dock .dl { display: none; } #dock button { width: 38px; padding: 0; justify-content: center; }
+    #feed { max-width: calc(100vw - 160px); }
+    #replay { left: 10px; right: 10px; bottom: 58px; } .rp-speed button { padding: 5px 8px; } body.replaying #zoom { display: none; }
+    .dbar { width: 64px; }
+  }
   .lfoot { margin: 14px 0 0; color: #6f6880; font-size: 12px; line-height: 1.5; }
   @media (prefers-reduced-motion: reduce) { .lring .val { transition: none; } .llive.on i { animation: none; } }
   #needs button { border: 2px solid var(--ink); padding: 6px 10px; font: 700 12px/1 var(--sans); cursor: pointer; background: var(--ink); color: var(--bone); }
@@ -484,6 +527,7 @@
 <div class="hud" id="needs" hidden></div>
 <div id="palette" hidden><div class="box"><input type="text" placeholder="Jump to a person, order, room or doc…" aria-label="Search the office"><ul></ul></div></div>
 <button class="hud quiet" id="feed" aria-label="Open the floor: every event in company.db"><span class="fdot"></span><b>Floor</b><span id="fcount" hidden>0</span><div id="ticker" aria-live="polite"></div></button>
+<div class="hud" id="dock"><button id="b-day" title="My day: where the time went (M)"><span class="di">☀</span><span class="dl">My day</span></button><button id="b-replay" title="Replay the day (L)"><span class="di">⟲</span><span class="dl">Replay</span></button></div>
 <div class="hud" id="zoom"><button id="z-in" aria-label="Zoom in">+</button><button id="z-out" aria-label="Zoom out">−</button><button id="z-fit" class="fit" aria-label="Fit the whole office">FIT</button></div>
 <div class="hud" id="hint">Drag to move · scroll to zoom · double-click a room · click anyone or anything</div>
 <aside id="panel" aria-live="polite"><button class="close" aria-label="Close">×</button><div id="pb"></div></aside>

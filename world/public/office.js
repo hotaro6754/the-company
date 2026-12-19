@@ -303,7 +303,8 @@ class Person {
     // outline pass: a dark 1px silhouette makes the sprite read at any zoom
     if (!sit && !sitFront) R(x - 5, by - 6, 10, 6, OUT, g);
     R(x - 6, by - 13, 12, 9, OUT, g); R(x - 7, by - 13, 1, 6, OUT, g); R(x + 6, by - 13, 1, 6, OUT, g);
-    const hy0 = by - 18 + (this.sleeping ? 2 : 0);
+    const dozing = this.sleeping || this.mood === 'asleep';
+    const hy0 = by - 18 + (dozing ? 2 : 0);
     R(x - 5, hy0 - 2, 10, 9, OUT, g);
     if (!sit && !sitFront) {
       if (L.extra === 'robe') { R(x - 5, by - 7, 10, 7, shirt, g); R(x - 5, by - 7, 10, 1, L.ex, g); }
@@ -318,7 +319,7 @@ class Person {
     if (L.extra === 'cardigan' && !probation) { R(x - 5, by - 12, 2, 7, L.ex, g); R(x + 3, by - 12, 2, 7, L.ex, g); }
     if (L.extra === 'tie' && this.dir !== 'up' && !sit) R(x, by - 12, 1, 5, L.ex, g);
     if (L.extra === 'beanie' && this.dir !== 'up' && !sit) R(x - 3, by - 11, 1, 5, L.ex, g);
-    const typing = sit && this.working && !this.sleeping, armUp = typing && Math.floor(now / 160 + hash(this.id.length) * 9) % 2;
+    const typing = sit && this.working && !dozing && !this.mood, armUp = typing && Math.floor(now / 160 + hash(this.id.length) * 9) % 2;
     R(x - 6, by - 12 - (armUp ? 1 : 0), 1, 5, shirt, g); R(x + 5, by - 12 - (typing && !armUp ? 1 : 0), 1, 5, shirt, g);
     if (this.dir !== 'up' || sit) { R(x - 6, by - 7, 1, 1, L.skin, g); R(x + 5, by - 7, 1, 1, L.skin, g); }
     const hy = hy0;
@@ -341,7 +342,7 @@ class Person {
       const side = this.dir === 'left' ? -1 : this.dir === 'right' ? 1 : 0;
       const blink = Math.floor((now + this.id.length * 900) / 150) % 30 === 0;
       const eye = '#1a1210';
-      if (this.sleeping || blink) { R(x - 2, hy + 3, 2, 1, eye, g); R(x + 1, hy + 3, 2, 1, eye, g); }
+      if (dozing || blink) { R(x - 2, hy + 3, 2, 1, eye, g); R(x + 1, hy + 3, 2, 1, eye, g); }
       else if (side) R(x + side * 2, hy + 2, 1, 2, eye, g);
       else { R(x - 2, hy + 2, 1, 2, eye, g); R(x + 1, hy + 2, 1, 2, eye, g); }
       R(x - 3, hy + 4, 1, 1, 'rgba(255,120,120,.35)', g); R(x + 2, hy + 4, 1, 1, 'rgba(255,120,120,.35)', g);
@@ -359,7 +360,8 @@ const people = new Map(), working = new Set(), assigned = new Set(), particles =
 const chatLog = [];
 // Live Claude Code sessions, fed by hooks (engine/hook.mjs) and streamed as 'live'. Times use the server clock.
 let LIVE = { sessions: [], shells: [], approvals: [], now: null }, skew = 0;
-const srvNow = () => Date.now() + skew;
+let REPLAY = null; // day replay: { from, to, t, playing, speed, data, real }
+const srvNow = () => REPLAY ? REPLAY.t : Date.now() + skew;
 const ts = t => Date.parse(String(t).replace(' ', 'T') + 'Z');
 const RANK = { needs_you: 5, shell: 4, running: 3, disconnected: 2, idle: 1, ended: 0 };
 function liveOf(id) {
@@ -382,8 +384,16 @@ function setLive(l) {
 }
 const ktok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n || 0);
 const dur = ms => ms == null ? '' : ms < 1000 ? `${ms}ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : ms >= 3600e3 ? `${Math.floor(ms / 3600e3)}h ${Math.floor(ms / 60e3) % 60}m` : `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
-// Waiting on a shell: popcorn, then arms crossed, then cobwebs, then asleep.
-const SHELL_MOOD = ms => ms < 20000 ? ['🍿', 'watching'] : ms < 90000 ? ['🙅', 'arms crossed'] : ms < 600000 ? ['🕸', 'cobwebs'] : ['💤', 'asleep'];
+// Waiting on a shell: popcorn, then arms crossed at 3 minutes, cobwebs at 10, asleep at 25.
+const SHELL_MOOD = ms => ms < 180e3 ? ['🍿', 'popcorn', 'popcorn'] : ms < 600e3 ? ['🙅', 'arms crossed', 'arms'] : ms < 1500e3 ? ['🕸', 'cobwebs', 'webs'] : ['💤', 'asleep', 'asleep'];
+// A long foreground command counts as a shell wait too (Bash or PowerShell running for 15 s or more).
+const FG_SHELL = /^(Bash|PowerShell)\b/;
+function shellWait(id) {
+  const x = liveOf(id); if (!x) return null;
+  if (x.status === 'shell') { const sh = shellOf(id); return { ms: sh ? srvNow() - ts(sh.started_at) : 0, command: sh ? String(sh.command) : '' }; }
+  if (x.status === 'running' && FG_SHELL.test(x.tool || '') && x.tool_at) { const ms = srvNow() - ts(x.tool_at); if (ms >= 15000) return { ms, command: x.tool.replace(FG_SHELL, '').replace(/^:\s*/, '') }; }
+  return null;
+}
 const limitBack = () => LIVE.limit?.until ? localTime(LIVE.limit.until) : 'after the reset';
 function chipFor(id) {
   const x = liveOf(id);
@@ -392,6 +402,9 @@ function chipFor(id) {
   if (x.foreign) return { cls: 'lost', html: '⚠ <b>Other Claude account</b> · prompts blocked', title: 'This session is not signed in to your account. Run claude auth login with your account.' };
   const tag = x.order_id ? `#${x.order_id}` : (x.agent_type ? x.agent_type : 'session');
   const tok = `${ktok(x.tokens)} tok`;
+  if (x.status === 'needs_you' && REPLAY) return { cls: 'needs', html: `✋ <b>Waited on you</b> · ${esc(String(x.wait || '').replace(/^AskUserQuestion:\s*/, '').slice(0, 40))}` };
+  const shw = shellWait(id);
+  if (shw && x.status === 'running') { const [e, w] = SHELL_MOOD(shw.ms); return { cls: 'shell', html: `${e} ${esc(tag)} · ${esc(shw.command.slice(0, 28))} · <b>${dur(shw.ms)}</b>`, title: w }; }
   if (x.status === 'needs_you') { const a = LIVE.approvals.find(a => a.session_id === x.id); return { cls: 'needs', html: a ? `✋ <b>Needs you</b> · ${esc(a.tool + (a.input ? ': ' + shortInput(a.input) : ''))}` : '✋ <b>Needs you</b> · answer in the terminal', click: a ? 'needs' : '' }; }
   if (x.status === 'shell') { const sh = shellOf(id); const ms = sh ? srvNow() - ts(sh.started_at) : 0; const [e, w] = SHELL_MOOD(ms);
     return { cls: 'shell', html: `${e} ${esc(tag)} · shell ${esc(sh ? String(sh.command).slice(0, 28) : '')} · <b>${dur(ms)}</b>`, title: w }; }
@@ -400,7 +413,7 @@ function chipFor(id) {
     return { cls: 'run', html: `<i class="dot"></i>${esc(tag)} · ${t} · ${tok}` };
   }
   if (x.status === 'disconnected') return { cls: 'lost', html: `⚠ ${esc(tag)} · disconnected · silent ${dur(srvNow() - ts(x.last_at))}` };
-  if (x.status === 'idle') return { cls: 'idle', html: `${esc(tag)} · waiting for a prompt · ${tok}` };
+  if (x.status === 'idle') return { cls: 'idle', html: `${esc(tag)} · ${x.open ? 'open, ' : ''}waiting for a prompt · ${tok}`, title: x.open ? 'Claude Code reports this session open' : '' };
   if (x.status === 'ended') return { cls: 'ended', html: `Session ended · ${tok}` };
   return null;
 }
@@ -412,7 +425,7 @@ const hourNow = () => { if (HOUR != null) return Number(HOUR); const d = new Dat
 async function loadState(first = false) {
   const res = await fetch('/api/state', { cache: 'no-store' });
   S = await res.json();
-  setLive(S.live);
+  if (REPLAY) REPLAY.real = S.live; else setLive(S.live);
   for (const e of S.employees) {
     let p = people.get(e.id);
     if (!p) {
@@ -1005,6 +1018,31 @@ function drawHand(p) {
   const x = Math.round(p.x) + 6, sitting = p.pose === 'sit' || p.pose === 'sitfront', top = Math.round(p.y) - (sitting ? 26 : 29) + (Math.floor(now / 350) % 2);
   R(x - 1, top - 1, 4, 13, OUT); R(x, top + 4, 2, 7, p.look.shirt); R(x, top, 2, 4, p.look.skin);
 }
+// Waiting on a shell, drawn on the person: popcorn, arms crossed, cobwebs, then Zz.
+function drawMood(p) {
+  if (!p.head) return;
+  const [hx, hy] = p.head, sitting = p.pose === 'sit' || p.pose === 'sitfront', front = p.pose !== 'sit' && p.dir !== 'up';
+  const by = Math.round(p.y) + (sitting ? 3 : 0);
+  if (p.mood === 'popcorn') {
+    const bx = hx + 5, bt = by - 12;
+    R(bx - 1, bt - 1, 7, 8, OUT); R(bx, bt + 1, 5, 6, '#f2eee6'); R(bx + 1, bt + 1, 1, 6, '#e0463a'); R(bx + 3, bt + 1, 1, 6, '#e0463a');
+    R(bx, bt - 1, 5, 2, '#f5d76e'); R(bx + 1, bt - 2, 2, 1, '#fff3c4');
+    const k = (now / 900 + hash(p.id.length)) % 1; if (k < 0.45) R(bx + 2 + Math.round(Math.sin(k * 9) * 2), bt - 3 - Math.round(k * 12), 1, 1, '#fff3c4');
+  } else if (p.mood === 'arms') {
+    if (front) { const ay = by - 9; R(hx - 5, ay - 1, 10, 4, OUT); R(hx - 4, ay, 8, 2, p.look.shirt); R(hx - 4, ay, 2, 2, p.look.skin); R(hx + 2, ay, 2, 2, p.look.skin); R(hx - 4, ay + 1, 8, 1, 'rgba(0,0,0,.2)'); }
+    const t = Math.floor(now / 500) % 4; for (let i = 0; i < 3; i++) R(hx - 4 + i * 3, hy - 6, 2, 2, i < t ? '#efebe0' : 'rgba(239,235,224,.25)');
+  } else if (p.mood === 'webs') {
+    const wx = hx - 9, wy = hy - 7, c = 'rgba(220,220,232,.55)';
+    for (let i = 0; i < 9; i++) { R(wx + i, wy, 1, 1, c); R(wx, wy + i, 1, 1, c); R(wx + i, wy + i, 1, 1, c); }
+    for (const r of [3, 6]) for (let i = 0; i <= r; i++) R(wx + i, wy + r - i, 1, 1, c);
+    const sy = wy + 6 + Math.round(Math.sin(now / 700) * 2); R(wx + 4, wy, 1, sy - wy, 'rgba(220,220,232,.35)'); R(wx + 3, sy, 3, 2, '#1a1820');
+  } else if (p.mood === 'asleep') {
+    const t = (now / 1400) % 1;
+    for (let i = 0; i < 2; i++) { const q = (t + i * 0.5) % 1, s = i ? 4 : 3, zx = hx + 4 + Math.round(q * 8), zy = hy - 4 - Math.round(q * 12);
+      g2z(zx, zy, s, `rgba(200,214,255,${(1 - q).toFixed(2)})`); }
+  }
+}
+function g2z(x, y, s, c) { R(x, y, s, 1, c); R(x, y + s - 1, s, 1, c); for (let i = 1; i < s - 1; i++) R(x + s - 1 - i, y + i, 1, 1, c); }
 // Shell finished: confetti on success, a small rain cloud on failure. Drawn in world space above the person.
 const bursts = [];
 function burst(id, ok) { const p = people.get(id); if (!p) return; bursts.push({ p, ok, born: now }); }
@@ -1168,13 +1206,15 @@ function describe(f) {
 let last = performance.now();
 function frame(t) {
   now = t; const dt = Math.min(0.05, (t - last) / 1000); last = t;
-  for (const p of people.values()) p.update(dt);
+  if (REPLAY) stepReplay(dt);
+  const walk = REPLAY?.playing ? Math.min(4, 1 + REPLAY.speed / 120) : 1;
+  for (const p of people.values()) { p.update(dt * walk); const shw = shellWait(p.id); p.mood = shw ? SHELL_MOOD(shw.ms)[2] : null; }
   stepCam(dt);
   wctx.drawImage(bg, 0, 0);
   drawFaceDecor();
   const items = [...furniture.map(f => ({ base: f.base, f })), ...[...people.values()].map(p => ({ base: p.y + (p.pose === 'sit' ? 2 : 0), p }))];
   items.sort((a, b) => a.base - b.base);
-  for (const it of items) { if (it.f) drawFurniture(it.f); else { it.p.draw(wctx); if (liveOf(it.p.id)?.status === 'needs_you') drawHand(it.p); } }
+  for (const it of items) { if (it.f) drawFurniture(it.f); else { it.p.draw(wctx); if (liveOf(it.p.id)?.status === 'needs_you') drawHand(it.p); else if (it.p.mood) drawMood(it.p); } }
   drawLabels();
   drawLighting();
   drawScreens();
@@ -1319,12 +1359,12 @@ function refreshPanel() {
   const { key } = panelState;
   const [kind1, arg] = key.split(':');
   const scroll = panel.scrollTop;
-  panel.classList.toggle('wide', kind1 === 'founder' || key === 'founder' || kind1 === 'screen' || kind1 === 'limits');
+  panel.classList.toggle('wide', kind1 === 'founder' || key === 'founder' || kind1 === 'screen' || kind1 === 'limits' || kind1 === 'day');
   panel.classList.add('dark'); // one theme for every panel
   let html = '';
   try {
     html = kind1 === 'person' ? personPanel(arg) : kind1 === 'screen' ? screenPanel(arg) : kind1 === 'pitch' ? pitchPanel(arg) : kind1 === 'board' ? boardPanel(arg)
-      : kind1 === 'founder' ? founderPanel(arg || panelState.tab || 'assign') : kind1 === 'needs' ? needsPanel() : kind1 === 'comms' ? commsPanel(arg || 'floor') : kind1 === 'limits' ? limitsPanel() : kind1 === 'doc' ? '' : roomPanel(key);
+      : kind1 === 'founder' ? founderPanel(arg || panelState.tab || 'assign') : kind1 === 'needs' ? needsPanel() : kind1 === 'comms' ? commsPanel(arg || 'floor') : kind1 === 'limits' ? limitsPanel() : kind1 === 'day' ? dayPanel(arg) : kind1 === 'doc' ? '' : roomPanel(key);
   } catch (err) { html = `<div class="empty">Could not draw this panel: ${esc(err.message)}</div>`; }
   if (kind1 === 'doc') return;
   if (html === lastPanelHtml) return; // nothing changed: keep the DOM, so clicks and typed text are never lost
@@ -1920,7 +1960,7 @@ function palSource() {
   const rooms = { court: 'Courtroom', library: 'Library', servers: 'Servers', bank: 'Bank', hall: 'Hall of Fame', shop: 'Shop', archive: 'Archive', break: 'Break area', founder: 'Founder office' };
   return [
     ['Assign work', () => openPanel('founder:assign'), 'action'], ['Verdicts', () => openPanel('founder:verdicts'), 'action'], ['Comms · #floor', () => openPanel('comms:floor'), 'action'],
-    ['Needs you · permission requests', () => openPanel('needs'), 'action'], ['Fit the whole office', () => fitAll(), 'view'],
+    ['Needs you · permission requests', () => openPanel('needs'), 'action'], ['My day · where the time went', () => openPanel('day:0'), 'action'], ['Replay today', () => startReplay(0), 'action'], ['Fit the whole office', () => fitAll(), 'view'],
     ...(S?.employees || []).map(e => [`${e.name} · ${e.role.split('(')[0].trim()}`, () => { const p = people.get(e.id); if (p) { cam.tx = p.x; cam.ty = p.y - 10; cam.tz = 5; } openPanel('person:' + e.id); }, 'person']),
     ...(S?.orders || []).map(o => [`#${o.id} ${o.title}`, () => openPanel('screen:' + o.maker), o.status]),
     ...Object.entries(rooms).map(([k, l]) => [`Go to ${l}`, () => { focusRoom(k); openPanel(k); }, 'room']),
@@ -1995,12 +2035,12 @@ async function boot() {
     if (!evs.length) return;
     lastEvent = evs[evs.length - 1].id;
     await loadState();
-    evs.forEach(onEvent);
+    if (!REPLAY) evs.forEach(onEvent);
     floor.push(...evs); if (floor.length > 200) floor = floor.slice(-200);
     flashFeed(panelState?.key === 'comms:floor' ? 0 : evs.length);
     if (panelState?.key?.startsWith('comms') && !panelState.sticky) autoRefresh();
   });
-  es.addEventListener('live', m => setLive(JSON.parse(m.data)));
+  es.addEventListener('live', m => { const l = JSON.parse(m.data); if (REPLAY) REPLAY.real = l; else setLive(l); });
   es.onerror = () => { live.classList.remove('on'); live.querySelector('span').textContent = 'reconnecting'; };
   setInterval(() => loadState().catch(() => { /* server restarting: next poll retries */ }), 15000);
   requestAnimationFrame(frame);
@@ -2008,7 +2048,194 @@ async function boot() {
   const fromHash = () => { const h = decodeURIComponent(location.hash.slice(1)); if (/^[a-z]+(:[a-z0-9-]+)?$/.test(h) && panelState?.key !== h) openPanel(h); };
   window.addEventListener('hashchange', fromHash); fromHash();
 }
+// ---------- My day and the day replay: both read what the ledger already recorded, no tokens ----------
+const WORK_COL = '#4f8fe8', WAIT_COL = '#e06a2c'; // validated pair (dataviz validator, dark surface)
+const isoUTC = ms => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+const dayCache = {};
+function dayRange(off) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - off); const from = d.getTime(); return [from, Math.min(from + 864e5, Date.now())]; }
+const dayName = off => off === 0 ? 'Today' : off === 1 ? 'Yesterday' : new Date(dayRange(off)[0]).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
+async function loadDay(off, force = false) {
+  if (dayCache[off] && !force && (off > 0 || Date.now() - dayCache[off].fetched < 30000)) return dayCache[off];
+  const [from, to] = dayRange(off);
+  const d = await (await fetch(`/api/day?from=${encodeURIComponent(new Date(from).toISOString())}&to=${encodeURIComponent(new Date(to).toISOString())}`)).json();
+  if (d.error) throw new Error(d.error);
+  const T = x => x ? ts(x) : null;
+  for (const s of d.sessions) { s.a = T(s.started_at); s.b = T(s.ended_at) ?? (s.status === 'ended' ? T(s.last_at) : Date.now()); }
+  for (const w of d.waits) { w.a = T(w.started_at); w.b = T(w.ended_at) ?? Date.now(); }
+  // background shells from the shells table, long foreground commands from their finishing event
+  d.sh = d.shells.map(x => ({ session_id: x.session_id, employee: x.employee, command: x.command, a: T(x.started_at), b: T(x.ended_at) ?? Date.now(), status: x.status }))
+    .concat(d.events.filter(e => /^shell_(completed|failed)$/.test(e.type) && e.data.foreground).map(e => ({ session_id: e.data.session, employee: e.employee, command: e.data.command, a: T(e.at) - e.data.ms, b: T(e.at), status: e.type.slice(6), fg: true })));
+  for (const e of d.events) e.t = T(e.at);
+  Object.assign(d, { off, from, to, fetched: Date.now() });
+  return dayCache[off] = d;
+}
+
+// ----- My day -----
+const clipTo = (a, b, from, to) => Math.max(0, Math.min(b, to) - Math.max(a, from));
+const hm = ms => { const m = Math.round(ms / 60e3); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
+const desk = s => !s.agent_type && !s.parent; // the founder's own conversation: the front desk, not an employee working
+function dayStats(d) {
+  const { from, to } = d, emp = {};
+  const E = id => emp[id] ??= { id, work: 0, wait: 0, tokens: 0, sessions: 0, shells: 0 };
+  let work = 0, deskOpen = 0;
+  for (const s of d.sessions) { const t = clipTo(s.a, s.b, from, to); if (!t) continue; if (desk(s)) { deskOpen += t; continue; } work += t; const e = E(s.employee || 'atlas'); e.work += t; e.tokens += s.tokens || 0; e.sessions++; }
+  const waits = d.waits.map(w => ({ ...w, ms: clipTo(w.a, w.b, from, to) })).filter(w => w.ms > 0);
+  for (const w of waits) E(w.employee || 'atlas').wait += w.ms;
+  const shells = d.sh.filter(x => clipTo(x.a, x.b, from, to) > 0);
+  for (const x of shells) E(x.employee || 'atlas').shells++;
+  const hours = Array.from({ length: 24 }, (_, h) => { const a = from + h * 3600e3, b = a + 3600e3; return {
+    h, a, work: d.sessions.reduce((t, s) => t + (desk(s) ? 0 : clipTo(s.a, s.b, a, b)), 0), wait: waits.reduce((t, w) => t + clipTo(w.a, w.b, a, b), 0) }; });
+  return { work, deskOpen, wait: waits.reduce((t, w) => t + w.ms, 0), waits: waits.sort((x, y) => y.ms - x.ms), shells, emp: Object.values(emp).sort((x, y) => (y.wait - x.wait) || (y.work - x.work)), hours,
+    tokens: d.sessions.reduce((t, s) => t + (s.tokens || 0), 0) };
+}
+function hourChart(st, d) {
+  const W = 640, H = 170, L = 46, B = 22, top = 10, cw = (W - L - 6) / 24, bw = Math.max(4, cw - 2);
+  const max = Math.max(60e3 * 60, ...st.hours.map(h => h.work + h.wait)), y = v => (H - B) - (v / max) * (H - B - top);
+  const nowH = d.off === 0 ? (Date.now() - d.from) / 3600e3 : null;
+  const bars = st.hours.map(h => { const x = L + h.h * cw + (cw - bw) / 2, yw = y(h.work), yt = y(h.work + h.wait), hw = (H - B) - yw, hwt = yw - yt;
+    const label = `${String(new Date(h.a).getHours()).padStart(2, '0')}:00 · ${hm(h.work)} working · ${hm(h.wait)} waiting on you`;
+    const r = (x0, y0, hh, c, round) => hh <= 0 ? '' : round ? `<path d="M${x0},${y0 + hh} V${y0 + Math.min(4, hh)} q0,-${Math.min(4, hh)} ${Math.min(4, bw / 2)},-${Math.min(4, hh)} H${x0 + bw - Math.min(4, bw / 2)} q${Math.min(4, bw / 2)},0 ${Math.min(4, bw / 2)},${Math.min(4, hh)} V${y0 + hh} Z" fill="${c}"/>` : `<rect x="${x0}" y="${y0}" width="${bw}" height="${hh}" fill="${c}"/>`;
+    // waiting sits on top of working with a 2px surface gap; the topmost segment gets the rounded end
+    return `<g class="hb"><title>${esc(label)}</title><rect x="${L + h.h * cw}" y="${top}" width="${cw}" height="${H - B - top}" fill="transparent"/>${r(x, yw, hw, WORK_COL, !h.wait)}${r(x, yt, Math.max(0, hwt - (h.work ? 2 : 0)), WAIT_COL, true)}</g>`; }).join('');
+  const ticks = [0, 3, 6, 9, 12, 15, 18, 21].map(h => `<text class="ax" x="${L + h * cw + cw / 2}" y="${H - 6}" text-anchor="middle">${String(new Date(d.from + h * 3600e3).getHours()).padStart(2, '0')}</text>`).join('');
+  const ylab = `<text class="ax" x="${L - 6}" y="${y(max) + 4}" text-anchor="end">${hm(max)}</text><text class="ax" x="${L - 6}" y="${H - B + 4}" text-anchor="end">0</text>`;
+  const nowLine = nowH != null && nowH < 24 ? `<line class="now" x1="${L + nowH * cw}" x2="${L + nowH * cw}" y1="${top}" y2="${H - B}"/>` : '';
+  return `<svg class="lchart dchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Agent time per hour, split into working and waiting on you">
+    <line class="grid" x1="${L}" x2="${W}" y1="${y(max)}" y2="${y(max)}"/><line class="base" x1="${L}" x2="${W}" y1="${H - B}" y2="${H - B}"/>${ylab}${ticks}${nowLine}${bars}</svg>`;
+}
+function dayPanel(arg) {
+  const off = Math.max(0, Math.min(6, Number(arg) || 0)), d = dayCache[off];
+  const pick = `<div class="lseg dpick">${[0, 1, 2, 3, 4, 5, 6].map(o => `<button data-day="${o}" class="${o === off ? 'on' : ''}">${esc(dayName(o))}</button>`).join('')}</div>`;
+  const head = `<div class="lhead"><div><div class="eyebrow">My day</div><h2>Where the day went</h2></div><button class="btn ghost" data-replay="${off}">⟲ Replay ${esc(dayName(off).toLowerCase())}</button></div>
+    <p class="lede lsub">How long the team worked, and how long they sat waiting on you: a permission, a question, a verdict. Counted from the hooks while sessions ran in this folder.</p>${pick}`;
+  if (!d || d.fetched < Date.now() - (off ? 1e9 : 30000)) { loadDay(off).then(() => panelState?.key === `day:${off}` && refreshPanel()).catch(e => { dayCache[off] = { error: e.message, off, fetched: Date.now() }; refreshPanel(); }); if (!d) return head + '<div class="lchart-empty">Reading the ledger…</div>'; }
+  if (d.error) return head + `<div class="empty">Could not read this day: ${esc(d.error)}</div>`;
+  const st = dayStats(d), lw = st.waits[0];
+  const verdicts = (d.verdicts || []).map(v => ({ ...v, ms: Date.now() - ts(v.since) }));
+  if (!st.work && !st.wait && !st.deskOpen && !verdicts.length) return head + `<div class="zero"><div class="zi">☀</div><b>Nothing ran ${off ? 'that day' : 'yet today'}</b><span>No company sessions were open. Give Atlas a task in Claude Code, or assign work from the office.</span></div>`;
+  const stat = (cls, k, v, sub) => `<div class="dstat ${cls}"><span>${k}</span><b>${v}</b><small>${sub}</small></div>`;
+  const maxEmp = Math.max(1, ...st.emp.map(e => e.work));
+  const shellLong = st.shells.slice().sort((a, b) => (b.b - b.a) - (a.b - a.a))[0];
+  return head + `<div class="dstats">
+      ${stat('warn', 'Waiting on you', hm(st.wait), st.waits.length ? `${st.waits.length} time${st.waits.length > 1 ? 's' : ''} · longest ${hm(lw.ms)}` : 'Nobody waited on you')}
+      ${stat('', 'Agent time', hm(st.work), `${st.emp.reduce((t, e) => t + e.sessions, 0)} sessions${st.deskOpen ? ` · front desk open ${hm(st.deskOpen)}` : ''}`)}
+      ${stat('', 'Shell waits', String(st.shells.length), shellLong ? `longest ${hm(shellLong.b - shellLong.a)} · ${st.shells.filter(x => x.status === 'failed').length} failed` : 'No long commands')}
+      ${stat('', 'Tokens', st.tokens ? ktok(st.tokens) : '—', st.tokens ? 'fresh input, output, cache writes' : 'no transcript counts yet')}
+    </div>
+    ${lw ? `<div class="dlong">${ava(lw.employee)}<div><span>Longest wait</span><b>${esc(NAME(lw.employee))} waited ${hm(lw.ms)}</b><small>${esc(lw.kind === 'question' ? 'A question' : 'Permission')}: ${esc(String(lw.what || '').replace(/^AskUserQuestion:\s*/, ''))} · ${esc(localTime(lw.started_at))}${lw.order_id ? ` · #${lw.order_id}` : ''}</small></div></div>` : ''}
+    <div class="lcard"><div class="lcard-h"><span>Hour by hour</span><b>agent time; two agents for an hour count as two hours</b></div>${hourChart(st, d)}
+      <div class="llegend"><span><i class="dsw" style="background:${WORK_COL}"></i>working</span><span><i class="dsw" style="background:${WAIT_COL}"></i>waiting on you</span></div>
+      <details class="dtable"><summary>Show as a table</summary><table><tr><th>Hour</th><th>Working</th><th>Waiting on you</th></tr>${st.hours.filter(h => h.work || h.wait).map(h => `<tr><td>${String(new Date(h.a).getHours()).padStart(2, '0')}:00</td><td>${hm(h.work)}</td><td>${hm(h.wait)}</td></tr>`).join('')}</table></details></div>
+    ${st.waits.length ? `<div class="lcard"><div class="lcard-h"><span>Who waited on you</span><b>${hm(st.wait)} in all</b></div>${st.waits.slice(0, 6).map(w => `<div class="drow">${ava(w.employee)}<div><b>${esc(NAME(w.employee))}</b><small>${esc(String(w.what || '').replace(/^AskUserQuestion:\s*/, ''))} · ${esc(localTime(w.started_at))}</small></div><i class="dbar"><b style="width:${Math.max(3, 100 * w.ms / lw.ms)}%;background:${WAIT_COL}"></b></i><em>${hm(w.ms)}</em></div>`).join('')}</div>` : ''}
+    ${st.emp.length ? `<div class="lcard"><div class="lcard-h"><span>By employee</span><b>working · waiting</b></div>${st.emp.map(e => `<div class="drow">${ava(e.id)}<div><b>${esc(NAME(e.id))}</b><small>${e.sessions} session${e.sessions === 1 ? '' : 's'}${e.shells ? ` · ${e.shells} shell${e.shells > 1 ? 's' : ''}` : ''}${e.tokens ? ` · ${ktok(e.tokens)} tok` : ''}</small></div><i class="dbar"><b style="width:${100 * e.work / maxEmp}%;background:${WORK_COL}"></b></i><em>${hm(e.work)}${e.wait ? ` · <span class="dw">${hm(e.wait)}</span>` : ''}</em></div>`).join('')}</div>` : ''}
+    ${verdicts.length ? `<div class="lcard"><div class="lcard-h"><span>Waiting on your verdict</span><button class="btn ghost sm" data-open="founder:verdicts">Open verdicts</button></div>${verdicts.map(v => `<div class="drow">${ava(v.maker)}<div><b>#${v.id} ${esc(v.title)}</b><small>${esc(NAME(v.maker))} handed it off ${esc(localTime(v.since, true))}</small></div><em class="dw">${hm(v.ms)}</em></div>`).join('')}</div>` : ''}
+    <p class="lfoot">Waits start when a session asks for a permission or a question and end when it moves again. Only what happened while hooks ran is counted. Reading this costs no tokens.</p>`;
+}
+
+// ----- Day replay -----
+let rpEl = null;
+function replayUI() {
+  if (rpEl) return rpEl;
+  rpEl = document.createElement('div'); rpEl.id = 'replay'; rpEl.className = 'hud'; rpEl.hidden = true;
+  rpEl.innerHTML = `<span class="rp-badge">Replay <b id="rp-time">--:--</b></span>
+    <button class="rp-play" id="rp-play" aria-label="Pause">❚❚</button>
+    <div class="lseg rp-speed">${[60, 180, 600].map(v => `<button data-sp="${v}">${v}×</button>`).join('')}</div>
+    <div class="rp-track" id="rp-track"><canvas id="rp-chart" height="56"></canvas><input type="range" id="rp-range" min="0" max="1000" step="1" aria-label="Time of day"><div class="rp-tip" id="rp-tip" hidden></div></div>
+    <select id="rp-day" aria-label="Day"></select>
+    <button class="btn primary rp-live" id="rp-live">Back to live</button>`;
+  document.body.appendChild(rpEl);
+  const range = rpEl.querySelector('#rp-range'), tip = rpEl.querySelector('#rp-tip'), track = rpEl.querySelector('#rp-track');
+  range.oninput = () => { if (!REPLAY) return; REPLAY.t = REPLAY.from + (range.value / 1000) * (REPLAY.to - REPLAY.from); REPLAY.lastT = REPLAY.t; REPLAY.dirty = true; };
+  rpEl.querySelector('#rp-play').onclick = () => { if (!REPLAY) return; if (REPLAY.t >= REPLAY.to) REPLAY.t = REPLAY.from; REPLAY.playing = !REPLAY.playing; replayControls(); };
+  rpEl.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => { REPLAY.speed = Number(b.dataset.sp); replayControls(); });
+  rpEl.querySelector('#rp-day').onchange = e => startReplay(Number(e.target.value));
+  rpEl.querySelector('#rp-live').onclick = stopReplay;
+  track.onmousemove = e => { if (!REPLAY?.buckets) return; const r = track.getBoundingClientRect(), f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const bk = REPLAY.buckets[Math.min(REPLAY.buckets.length - 1, Math.floor(f * REPLAY.buckets.length))], t = REPLAY.from + f * (REPLAY.to - REPLAY.from);
+    tip.hidden = false; tip.style.left = `${f * 100}%`; tip.textContent = `${new Date(t).toTimeString().slice(0, 5)} · ${bk.work} working${bk.wait ? ` · ${bk.wait} waiting on you` : ''}`; };
+  track.onmouseleave = () => { tip.hidden = true; };
+  return rpEl;
+}
+function replayControls() {
+  if (!REPLAY) return;
+  rpEl.querySelector('#rp-play').textContent = REPLAY.playing ? '❚❚' : '▶';
+  rpEl.querySelector('#rp-play').setAttribute('aria-label', REPLAY.playing ? 'Pause' : 'Play');
+  rpEl.querySelectorAll('[data-sp]').forEach(b => b.classList.toggle('on', Number(b.dataset.sp) === REPLAY.speed));
+}
+function drawReplayChart() {
+  const c = rpEl.querySelector('#rp-chart'), w = c.clientWidth || 400, dprr = Math.min(2, devicePixelRatio || 1);
+  c.width = w * dprr; c.height = 56 * dprr; const g = c.getContext('2d'); g.scale(dprr, dprr); g.clearRect(0, 0, w, 56);
+  const n = REPLAY.buckets.length, bw = w / n, max = Math.max(1, ...REPLAY.buckets.map(b => b.work + b.wait));
+  REPLAY.buckets.forEach((b, i) => { const hw = (b.work / max) * 44, ht = (b.wait / max) * 44;
+    g.fillStyle = WORK_COL; g.globalAlpha = .75; g.fillRect(i * bw, 52 - hw, Math.max(1, bw - 1), hw);
+    g.fillStyle = WAIT_COL; g.globalAlpha = 1; if (ht) g.fillRect(i * bw, 52 - hw - ht - (hw ? 1 : 0), Math.max(1, bw - 1), ht); });
+  g.globalAlpha = 1; g.fillStyle = '#2a2636'; g.fillRect(0, 52, w, 1);
+}
+async function startReplay(off = 0) {
+  const d = await loadDay(off, true);
+  replayUI();
+  const sel = rpEl.querySelector('#rp-day'); sel.innerHTML = [0, 1, 2, 3, 4, 5, 6].map(o => `<option value="${o}" ${o === off ? 'selected' : ''}>${esc(dayName(o))}</option>`).join('');
+  const first = Math.min(d.to, ...d.sessions.map(s => s.a).filter(a => a >= d.from), ...d.events.map(e => e.t));
+  const N = 144, span = d.to - d.from;
+  const buckets = Array.from({ length: N }, (_, i) => { const t = d.from + (i + 0.5) * span / N;
+    return { work: new Set(d.sessions.filter(s => !desk(s) && s.a <= t && s.b > t).map(s => s.employee)).size, wait: d.waits.filter(w => w.a <= t && w.b > t).length }; });
+  const real = REPLAY?.real || LIVE;
+  REPLAY = { off, from: d.from, to: d.to, t: Math.max(d.from, first - 5 * 60e3), lastT: 0, playing: true, speed: REPLAY?.speed || 180, data: d, real, buckets, dirty: true, applied: 0 };
+  REPLAY.lastT = REPLAY.t;
+  document.body.classList.add('replaying'); rpEl.hidden = false;
+  drawReplayChart(); replayControls();
+  for (const p of people.values()) p.bubble = null;
+}
+function stopReplay() {
+  if (!REPLAY) return;
+  const real = REPLAY.real; REPLAY = null;
+  document.body.classList.remove('replaying'); if (rpEl) rpEl.hidden = true;
+  for (const p of people.values()) { p.bubble = null; p.mood = null; }
+  bursts.length = 0;
+  if (real) setLive(real);
+  fetch('/api/live', { cache: 'no-store' }).then(r => r.json()).then(l => { if (!REPLAY) setLive(l); }).catch(() => {});
+}
+// The office as it was at time t, built from the day's sessions, waits and shells, in the same shape as the live stream.
+function replayLive(d, t) {
+  const on = x => x.a <= t && x.b > t;
+  const waits = d.waits.filter(on), shells = d.sh.filter(on);
+  const sessions = d.sessions.filter(on).map(s => {
+    const w = waits.find(x => x.session_id === s.id), sh = shells.find(x => x.session_id === s.id);
+    const kids = d.sessions.some(k => k.parent === s.id && on(k));
+    const status = w ? 'needs_you' : sh ? (sh.fg ? 'running' : 'shell') : desk(s) && !kids ? 'idle' : 'running';
+    return { ...s, status, wait: w?.what, tool: sh?.fg ? `Bash: ${sh.command}` : null, tool_at: sh?.fg ? isoUTC(sh.a) : null, last_tool: null, last_at: isoUTC(t), open: null };
+  });
+  const shellRows = d.sh.filter(x => !x.fg && x.a <= t && x.b > t - 120e3).map(x => ({ session_id: x.session_id, employee: x.employee, command: x.command, started_at: isoUTC(x.a), status: x.b > t ? 'running' : x.status }));
+  return { sessions, shells: shellRows, approvals: [], limit: null, usage: REPLAY.real?.usage ?? LIVE.usage, spent: [], now: isoUTC(t) };
+}
+const REPLAY_EVENTS = new Set(['sess_say', 'shell_completed', 'shell_failed', 'sess_ended', 'sess_needs_you', 'handoff', 'handoff_refused', 'order_opened', 'order_started', 'accepted', 'rejected', 'prediction', 'purchase', 'memory_updated', 'founder_repeat', 'transferred']);
+function stepReplay(dt) {
+  const R0 = REPLAY;
+  if (R0.playing) { R0.t = Math.min(R0.to, R0.t + dt * 1000 * R0.speed); if (R0.t >= R0.to) { R0.playing = false; replayControls(); } }
+  // events that the playhead just crossed animate as they did live; a jump (scrubbing) skips them
+  if (R0.t > R0.lastT && R0.t - R0.lastT < 20 * 60e3) for (const e of R0.data.events) if (e.t > R0.lastT && e.t <= R0.t && REPLAY_EVENTS.has(e.type)) try { onEvent(e); } catch { /* a replayed animation must not stop the replay */ }
+  R0.lastT = R0.t;
+  if (R0.dirty || now - R0.applied > 200) {
+    R0.dirty = false; R0.applied = now;
+    setLive(replayLive(R0.data, R0.t));
+    rpEl.querySelector('#rp-time').textContent = new Date(R0.t).toTimeString().slice(0, 5);
+    const range = rpEl.querySelector('#rp-range'); if (document.activeElement !== range) range.value = Math.round(1000 * (R0.t - R0.from) / Math.max(1, R0.to - R0.from));
+  }
+}
+addEventListener('keydown', e => {
+  if (typing() || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+  if (e.key === 'l' || e.key === 'L') REPLAY ? stopReplay() : startReplay(0);
+  else if (e.key === 'm' || e.key === 'M') openPanel('day:0');
+  else if (e.key === ' ' && REPLAY) { e.preventDefault(); rpEl.querySelector('#rp-play').click(); }
+});
+pb.addEventListener('click', e => {
+  const b = e.target.closest('[data-day],[data-replay]'); if (!b) return;
+  if (b.dataset.day != null) openPanel('day:' + b.dataset.day);
+  else { closePanel(); startReplay(Number(b.dataset.replay)); }
+});
+document.getElementById('b-replay').onclick = () => REPLAY ? stopReplay() : startReplay(0);
+document.getElementById('b-day').onclick = () => openPanel('day:0');
 boot();
 
 // handy from the browser console: office.openPanel("person:kai"), office.focusRoom("court")
-window.office = { openPanel, focusRoom, fitAll, palOpen, live: () => LIVE, people: () => [...people.values()].map(p => [p.id, p.tx, p.ty, p.pose, p.working, !!p.sleeping]) };
+window.office = { openPanel, focusRoom, fitAll, palOpen, startReplay, stopReplay, replay: () => REPLAY, live: () => LIVE, people: () => [...people.values()].map(p => [p.id, p.tx, p.ty, p.pose, p.working, !!p.sleeping]) };
